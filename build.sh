@@ -40,6 +40,13 @@ fi
 # Otherwise gclient fetches depot_tools' tip over the pinned checkout below.
 export DEPOT_TOOLS_UPDATE=0
 
+# Chromium's Windows toolchain bucket is no longer public, so the build uses
+# the runner's own Visual Studio and Windows SDK. build/vs_toolchain.py pins
+# one SDK version; it is patched to the runner's below.
+if [ "$os" = win ]; then
+  export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+fi
+
 # depot_tools at the revision PDFium's DEPS pins, so there is one pin to bump.
 depot=$work/depot_tools
 if [ -f "$here/DEPS" ] && [ "$revision" = "$(tr -d '[:space:]' < "$here/REVISION")" ]; then
@@ -90,6 +97,17 @@ case $os in
   linux) ./build/install-build-deps.sh --no-prompt ;;
   android) ./build/install-build-deps.sh --no-prompt --android ;;
 esac
+
+# vs_toolchain.py and setup_toolchain.py both pin SDK_VERSION, and there is no
+# argument for it: point them at the newest Windows SDK the runner installed.
+if [ "$os" = win ]; then
+  sdk=$(ls -1 "/c/Program Files (x86)/Windows Kits/10/Include" 2>/dev/null |
+    grep '^10\.' | sort -V | tail -1 || true)
+  if [ -n "$sdk" ]; then
+    sed -i "s/^SDK_VERSION = '[^']*'/SDK_VERSION = '$sdk'/" \
+      build/vs_toolchain.py build/toolchain/win/setup_toolchain.py
+  fi
+fi
 gclient runhooks
 
 # Chromium removed ios_automatically_manage_certs, but PDFium's
@@ -125,6 +143,9 @@ mkdir -p "$out"
   case $os in
     android) echo "default_min_sdk_version = 26" ;;
     ios)
+      # Chromium sets use_blink = !is_ios, and libjpeg_turbo asserts
+      # use_blink; PDFium's Rust JPEG decoder drops that dependency.
+      echo "pdf_enable_rust_jpeg = true"
       echo "target_environment = \"$env\""
       echo "ios_deployment_target = \"26.0\""
       echo "ios_enable_code_signing = false"
