@@ -107,6 +107,11 @@ if [ "$os" = win ]; then
     sed -i "s/^SDK_VERSION = '[^']*'/SDK_VERSION = '$sdk'/" \
       build/vs_toolchain.py build/toolchain/win/setup_toolchain.py
   fi
+  # Chromium pins NTDDI_VERSION to a constant only its newer SDK defines; an
+  # older SDK leaves it 0, which hides every NTDDI-gated declaration. The
+  # installed SDK answers its own version as WDK_NTDDI_VERSION.
+  sed -i 's/"NTDDI_VERSION=NTDDI_WIN11_BR"/"NTDDI_VERSION=WDK_NTDDI_VERSION"/' \
+    build/config/win/BUILD.gn
 fi
 gclient runhooks
 
