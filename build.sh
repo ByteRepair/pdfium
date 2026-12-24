@@ -53,10 +53,24 @@ if [ -z "$depot_rev" ]; then
   exit 1
 fi
 if [ ! -d "$depot/.git" ]; then
-  git clone --quiet https://chromium.googlesource.com/chromium/tools/depot_tools.git "$depot"
+  git -c core.autocrlf=false clone --quiet https://chromium.googlesource.com/chromium/tools/depot_tools.git "$depot"
 fi
+git -C "$depot" config core.autocrlf false
 git -C "$depot" checkout --quiet --detach "$depot_rev"
+# A CRLF worktree corrupts the cipd digests and breaks depot_tools' bash
+# wrappers; rewrite it with LF endings.
+if [ "$host" = win ] && git -C "$depot" ls-files --eol | grep -q crlf; then
+  git -C "$depot" rm --quiet --cached -r .
+  git -C "$depot" reset --hard --quiet "$depot_rev"
+fi
 export PATH="$depot:$PATH"
+# gclient bootstraps what it needs, but hooks call python3 through
+# depot_tools' wrapper, which requires python3_bin_reldir.txt.
+if [ "$host" = win ]; then
+  # ensure_bootstrap skips hermetic Python on Windows; win_tools.bat runs it.
+  (cd "$depot" && source ./bootstrap_python3 && bootstrap_python3)
+fi
+"$depot/ensure_bootstrap"
 
 # Chromium's build and third_party trees come from the DEPS of the pinned
 # revision, upstream; only PDFium itself comes from the mirror.
