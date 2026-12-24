@@ -42,7 +42,12 @@ export DEPOT_TOOLS_UPDATE=0
 
 # depot_tools at the revision PDFium's DEPS pins, so there is one pin to bump.
 depot=$work/depot_tools
-deps=$(curl -fsSL "https://raw.githubusercontent.com/ByteRepair/pdfium/$revision/DEPS" || true)
+if [ -f "$here/DEPS" ] && [ "$revision" = "$(tr -d '[:space:]' < "$here/REVISION")" ]; then
+  deps=$(cat "$here/DEPS")
+else
+  deps=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+    "https://raw.githubusercontent.com/ByteRepair/pdfium/$revision/DEPS" || true)
+fi
 depot_rev=$(printf '%s\n' "$deps" |
   sed -n "s/.*'depot_tools_revision': '\([0-9a-f]*\)'.*/\1/p" | sed -n 1p)
 if [ -z "$depot_rev" ]; then
