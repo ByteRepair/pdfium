@@ -148,9 +148,9 @@ mkdir -p "$out"
   case $os in
     android) echo "default_min_sdk_version = 26" ;;
     ios)
-      # Chromium sets use_blink = !is_ios, and libjpeg_turbo asserts
-      # use_blink; PDFium's Rust JPEG decoder drops that dependency.
-      echo "pdf_enable_rust_jpeg = true"
+      # Chromium defaults use_blink = !is_ios, and libjpeg_turbo's BUILD.gn
+      # asserts it the moment GN loads the file.
+      echo "use_blink = true"
       echo "target_environment = \"$env\""
       echo "ios_deployment_target = \"26.0\""
       echo "ios_enable_code_signing = false"
