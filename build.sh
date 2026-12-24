@@ -95,6 +95,14 @@ src=$work/src
 mkdir -p "$src"
 cd "$src"
 rm -f .gclient
+# gclient sync refuses a dirty checkout, and a target's patch (testing/test.gni
+# on iOS, build/vs_toolchain.py on Windows) leaves one. Reset them so the next
+# target in the same job syncs.
+for checkout in "$src"/*/.git "$src/pdfium/build/.git"; do
+  if [ -d "$checkout" ]; then
+    git -C "$(dirname "$checkout")" reset --hard --quiet
+  fi
+done
 gclient config --unmanaged https://github.com/ByteRepair/pdfium.git \
   --custom-var checkout_configuration=minimal
 echo "target_os = [ '$os' ]" >> .gclient
