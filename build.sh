@@ -37,9 +37,6 @@ if [ "$here_host" != "$host" ]; then
   exit 2
 fi
 
-# Chromium builds with the Visual Studio installed on the host, not the one
-# depot_tools would download.
-export DEPOT_TOOLS_WIN_TOOLCHAIN=0
 # Otherwise gclient fetches depot_tools' tip over the pinned checkout below.
 export DEPOT_TOOLS_UPDATE=0
 
@@ -89,6 +86,13 @@ case $os in
   android) ./build/install-build-deps.sh --no-prompt --android ;;
 esac
 gclient runhooks
+
+# Chromium removed ios_automatically_manage_certs, but PDFium's
+# testing/test.gni still reads it, so gn gen fails on iOS.
+if [ "$os" = ios ]; then
+  sed -i '' 's/if (ios_automatically_manage_certs)/if (defined(ios_automatically_manage_certs) \&\& ios_automatically_manage_certs)/' \
+    "$src/pdfium/testing/test.gni"
+fi
 
 json_escape() {
   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r' | tr '\n\t' '  ' | sed 's/ *$//'
@@ -144,16 +148,15 @@ cp -R "$src/pdfium/public/." "$stage/include/"
 rm -f "$stage/include/DEPS" "$stage/include/README" "$stage/include/PRESUBMIT.py"
 cp "$src/pdfium/LICENSE" "$stage/LICENSE"
 
-# build.ninja names every third_party/ checkout the build used: copy the licence
-# each ships, and pull out the ones that state it in a source header.
-sed -n 's/.*third_party\/\([a-z0-9_-]*\).*/\1/p' "$out/build.ninja" | sort -u |
-while read -r lib; do
-  [ -n "$lib" ] || continue
-  dir=$src/pdfium/third_party/$lib
+# The minimal configuration checks out only the third_party/ trees the build
+# needs: copy the licence each ships, and pull out the ones that state it in a
+# source header.
+for dir in "$src/pdfium/third_party"/*/; do
+  lib=$(basename "$dir")
   case $lib in
-    lcms|lcms2) sed '/^$/,$d' "$dir/src/include/lcms2.h" > "$stage/licenses/lcms2.txt" ;;
-    libopenjpeg|libopenjpeg2) sed -n '1,/^ \*\//p' "$dir/src/openjpeg.c" > "$stage/licenses/libopenjpeg.txt" ;;
-    libtiff|tiff) sed '1d;s/^.\{0,3\}//;23,$d' "$dir/src/t4.h" > "$stage/licenses/libtiff.txt" ;;
+    lcms) sed '/^$/,$d' "$dir/src/include/lcms2.h" > "$stage/licenses/lcms2.txt" ;;
+    libopenjpeg) sed -n '1,/^ \*\//p' "$dir/src/openjpeg.c" > "$stage/licenses/libopenjpeg.txt" ;;
+    libtiff) sed '1d;s/^.\{0,3\}//;23,$d' "$dir/src/t4.h" > "$stage/licenses/libtiff.txt" ;;
     zlib) sed -n '/^\/\* zlib.h/,/^\*\//p' "$dir/zlib.h" > "$stage/licenses/zlib.txt" ;;
     agg23) sed '/^$/d;/^#ifndef/,$d' "$dir/agg_array.h" > "$stage/licenses/agg23.txt" ;;
     rust-toolchain)
