@@ -13,16 +13,17 @@ set -euo pipefail
 target=${1:?usage: build.sh <target>}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 revision=${PDFIUM_REVISION:-$(tr -d '[:space:]' < "$here/REVISION")}
+revision=$(printf '%s' "$revision" | tr -d '[:space:]')
 work=${WORK:-$here/build}
 dist=${DIST:-$here/dist}
 
 case $target in
-  android-arm64)       os=android cpu=arm64 env=''        host=linux ;;
+  android-arm64)       os=android cpu=arm64 host=linux ;;
   ios-device-arm64)    os=ios     cpu=arm64 env=device    host=mac ;;
   ios-simulator-arm64) os=ios     cpu=arm64 env=simulator host=mac ;;
-  macos-arm64)         os=mac     cpu=arm64 env=''        host=mac ;;
-  linux-x64)           os=linux   cpu=x64   env=''        host=linux ;;
-  win-x64)             os=win     cpu=x64   env=''        host=win ;;
+  macos-arm64)         os=mac     cpu=arm64 host=mac ;;
+  linux-x64)           os=linux   cpu=x64   host=linux ;;
+  win-x64)             os=win     cpu=x64   host=win ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 
@@ -48,8 +49,10 @@ if [ "$os" = win ]; then
 fi
 
 # depot_tools at the revision PDFium's DEPS pins, so there is one pin to bump.
+# The mirror's own DEPS is the pinned revision's; a dispatch naming another
+# commit reads that commit's DEPS from the mirror.
 depot=$work/depot_tools
-if [ -f "$here/DEPS" ] && [ "$revision" = "$(tr -d '[:space:]' < "$here/REVISION")" ]; then
+if [ "$revision" = "$(tr -d '[:space:]' < "$here/REVISION")" ] && [ -f "$here/DEPS" ]; then
   deps=$(cat "$here/DEPS")
 else
   deps=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
@@ -67,10 +70,15 @@ fi
 git -C "$depot" config core.autocrlf false
 git -C "$depot" checkout --quiet --detach "$depot_rev"
 # A CRLF worktree corrupts the cipd digests and breaks depot_tools' bash
-# wrappers; rewrite it with LF endings.
-if [ "$host" = win ] && git -C "$depot" ls-files --eol | grep -q crlf; then
-  git -C "$depot" rm --quiet --cached -r .
-  git -C "$depot" reset --hard --quiet "$depot_rev"
+# wrappers; rewrite it with LF endings. grep -c reads to the end: grep -q
+# exits on the first match, and the SIGPIPE that gives git fails the pipeline
+# under pipefail.
+if [ "$host" = win ]; then
+  crlf=$(git -C "$depot" ls-files --eol | grep -c crlf || true)
+  if [ "$crlf" -gt 0 ]; then
+    git -C "$depot" rm --quiet --cached -r .
+    git -C "$depot" reset --hard --quiet "$depot_rev"
+  fi
 fi
 export PATH="$depot:$PATH"
 # gclient bootstraps what it needs, but hooks call python3 through
@@ -175,7 +183,10 @@ if [ "$os" = win ]; then
 else
   cp "$out/obj/libpdfium.a" "$stage/lib/"
 fi
+# Flat for the C headers the shim includes as <fpdf_*.h>; under public/ too,
+# because the C++ headers include each other as "public/fpdf_*.h".
 cp -R "$src/pdfium/public/." "$stage/include/"
+cp -R "$src/pdfium/public" "$stage/include/public"
 rm -f "$stage/include/DEPS" "$stage/include/README" "$stage/include/PRESUBMIT.py"
 cp "$src/pdfium/LICENSE" "$stage/LICENSE"
 
@@ -185,13 +196,38 @@ cp "$src/pdfium/LICENSE" "$stage/LICENSE"
 for dir in "$src/pdfium/third_party"/*/; do
   lib=$(basename "$dir")
   case $lib in
-    lcms) sed '/^$/,$d' "$dir/src/include/lcms2.h" > "$stage/licenses/lcms2.txt" ;;
-    libopenjpeg) sed -n '1,/^ \*\//p' "$dir/src/openjpeg.c" > "$stage/licenses/libopenjpeg.txt" ;;
-    libtiff) sed '1d;s/^.\{0,3\}//;23,$d' "$dir/src/t4.h" > "$stage/licenses/libtiff.txt" ;;
-    zlib) sed -n '/^\/\* zlib.h/,/^\*\//p' "$dir/zlib.h" > "$stage/licenses/zlib.txt" ;;
-    agg23) sed '/^$/d;/^#ifndef/,$d' "$dir/agg_array.h" > "$stage/licenses/agg23.txt" ;;
+    lcms)
+      f=$dir/src/include/lcms2.h
+      if [ -f "$f" ]; then sed '/^$/,$d' "$f" > "$stage/licenses/lcms2.txt"; fi
+      ;;
+    libopenjpeg)
+      f=$dir/src/openjpeg.c
+      if [ -f "$f" ]; then
+        sed -n '1,/^ \*\//p' "$f" > "$stage/licenses/libopenjpeg.txt"
+      fi
+      ;;
+    libtiff)
+      f=$dir/src/t4.h
+      if [ -f "$f" ]; then
+        sed '1d;s/^.\{0,3\}//;23,$d' "$f" > "$stage/licenses/libtiff.txt"
+      fi
+      ;;
+    zlib)
+      f=$dir/zlib.h
+      if [ -f "$f" ]; then
+        sed -n '/^\/\* zlib.h/,/^\*\//p' "$f" > "$stage/licenses/zlib.txt"
+      fi
+      ;;
+    agg23)
+      f=$dir/agg_array.h
+      if [ -f "$f" ]; then
+        sed '/^$/d;/^#ifndef/,$d' "$f" > "$stage/licenses/agg23.txt"
+      fi
+      ;;
     rust-toolchain)
-      cp "$dir/share/doc/rustc/COPYRIGHT-library.html" "$stage/licenses/rust-library.html" ;;
+      f=$dir/share/doc/rustc/COPYRIGHT-library.html
+      if [ -f "$f" ]; then cp "$f" "$stage/licenses/rust-library.html"; fi
+      ;;
     nasm|googletest|test_fonts|libc|vinn) ;;
     *)
       for f in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/FTL.TXT \
