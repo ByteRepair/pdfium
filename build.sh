@@ -12,8 +12,8 @@ set -euo pipefail
 
 target=${1:?usage: build.sh <target>}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-revision=${PDFIUM_REVISION:-$(tr -d '[:space:]' < "$here/REVISION")}
-revision=$(printf '%s' "$revision" | tr -d '[:space:]')
+pinned=$(tr -d '[:space:]' < "$here/REVISION")
+revision=$(printf '%s' "${PDFIUM_REVISION:-$pinned}" | tr -d '[:space:]')
 work=${WORK:-$here/build}
 dist=${DIST:-$here/dist}
 
@@ -52,7 +52,7 @@ fi
 # The mirror's own DEPS is the pinned revision's; a dispatch naming another
 # commit reads that commit's DEPS from the mirror.
 depot=$work/depot_tools
-if [ "$revision" = "$(tr -d '[:space:]' < "$here/REVISION")" ] && [ -f "$here/DEPS" ]; then
+if [ "$revision" = "$pinned" ] && [ -f "$here/DEPS" ]; then
   deps=$(cat "$here/DEPS")
 else
   deps=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
@@ -98,11 +98,9 @@ rm -f .gclient
 # gclient sync refuses a dirty checkout, and a target's patch (testing/test.gni
 # on iOS, build/vs_toolchain.py on Windows) leaves one. Reset them so the next
 # target in the same job syncs.
-for checkout in "$src"/*/.git "$src/pdfium/build/.git"; do
-  if [ -d "$checkout" ]; then
-    git -C "$(dirname "$checkout")" reset --hard --quiet
-  fi
-done
+while IFS= read -r checkout; do
+  git -C "$(dirname "$checkout")" reset --hard --quiet
+done < <(find "$src" -maxdepth 3 -type d -name .git)
 gclient config --unmanaged https://github.com/ByteRepair/pdfium.git \
   --custom-var checkout_configuration=minimal
 echo "target_os = [ '$os' ]" >> .gclient
