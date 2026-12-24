@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Builds PDFium for one target and packs dist/pdfium-<target>.tar.gz:
+#
+#   ./build.sh linux-x64
+#
+# The host must match the target: Linux for android/linux, macOS for ios/macos,
+# Windows (Git Bash) for win.
+#
+# Targets: android-arm64, ios-device-arm64, ios-simulator-arm64, macos-arm64,
+# linux-x64, win-x64.
+set -euo pipefail
+
+target=${1:?usage: build.sh <target>}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+revision=${PDFIUM_REVISION:-$(tr -d '[:space:]' < "$here/REVISION")}
+work=${WORK:-$here/build}
+dist=${DIST:-$here/dist}
+
+case $target in
+  android-arm64)       os=android cpu=arm64 env=''        host=linux ;;
+  ios-device-arm64)    os=ios     cpu=arm64 env=device    host=mac ;;
+  ios-simulator-arm64) os=ios     cpu=arm64 env=simulator host=mac ;;
+  macos-arm64)         os=mac     cpu=arm64 env=''        host=mac ;;
+  linux-x64)           os=linux   cpu=x64   env=''        host=linux ;;
+  win-x64)             os=win     cpu=x64   env=''        host=win ;;
+  *) echo "unknown target: $target" >&2; exit 2 ;;
+esac
+
+case $(uname -s) in
+  Linux)        here_host=linux ;;
+  Darwin)       here_host=mac ;;
+  MINGW*|MSYS*) here_host=win ;;
+  *)            here_host=$(uname -s) ;;
+esac
+if [ "$here_host" != "$host" ]; then
+  echo "$target builds on $host, not $here_host" >&2
+  exit 2
+fi
+
+# Chromium builds with the Visual Studio installed on the host, not the one
+# depot_tools would download.
+export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+# Otherwise gclient fetches depot_tools' tip over the pinned checkout below.
+export DEPOT_TOOLS_UPDATE=0
+
+# depot_tools at the revision PDFium's DEPS pins, so there is one pin to bump.
+depot=$work/depot_tools
+deps=$(curl -fsSL "https://raw.githubusercontent.com/ByteRepair/pdfium/$revision/DEPS" || true)
+depot_rev=$(printf '%s\n' "$deps" |
+  sed -n "s/.*'depot_tools_revision': '\([0-9a-f]*\)'.*/\1/p" | sed -n 1p)
+if [ -z "$depot_rev" ]; then
+  echo "cannot read depot_tools_revision from the DEPS of $revision" >&2
+  exit 1
+fi
+if [ ! -d "$depot/.git" ]; then
+  git clone --quiet https://chromium.googlesource.com/chromium/tools/depot_tools.git "$depot"
+fi
+git -C "$depot" checkout --quiet --detach "$depot_rev"
+export PATH="$depot:$PATH"
+
+# Chromium's build and third_party trees come from the DEPS of the pinned
+# revision, upstream; only PDFium itself comes from the mirror.
+src=$work/src
+mkdir -p "$src"
+cd "$src"
+rm -f .gclient
+gclient config --unmanaged https://github.com/ByteRepair/pdfium.git \
+  --custom-var checkout_configuration=minimal
+echo "target_os = [ '$os' ]" >> .gclient
+gclient sync -r "$revision" --no-history --shallow --nohooks
+
+cd "$src/pdfium"
+case $os in
+  linux) ./build/install-build-deps.sh --no-prompt ;;
+  android) ./build/install-build-deps.sh --no-prompt --android ;;
+esac
+gclient runhooks
+
+json_escape() {
+  sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r' | tr '\n\t' '  ' | sed 's/ *$//'
+}
+
+out=$src/pdfium/out
+mkdir -p "$out"
+{
+  echo "is_debug = false"
+  echo "symbol_level = 0"
+  echo "pdf_is_standalone = true"
+  echo "pdf_is_complete_lib = true"
+  echo "pdf_use_partition_alloc = false"
+  echo "pdf_enable_v8 = false"
+  echo "pdf_enable_xfa = false"
+  echo "is_component_build = false"
+  echo "enable_rust = true"
+  # Keep Chromium's libc++ out of the archive: its symbols are in std::__Cr, an
+  # ABI no embedder links against. The archive uses the platform C++ library.
+  echo "use_custom_libcxx = false"
+  echo "treat_warnings_as_errors = false"
+  echo "clang_use_chrome_plugins = false"
+  echo "target_os = \"$os\""
+  echo "target_cpu = \"$cpu\""
+  case $os in
+    android) echo "default_min_sdk_version = 26" ;;
+    ios)
+      echo "target_environment = \"$env\""
+      echo "ios_deployment_target = \"26.0\""
+      echo "ios_enable_code_signing = false"
+      ;;
+    mac)
+      echo "mac_deployment_target = \"15.0\""
+      echo "use_system_xcode = true"
+      ;;
+    # The bullseye sysroot's GCC 10 libstdc++ has no C++20 std::bit_cast, which
+    # PDFium uses; build against the host's libstdc++ instead.
+    linux) echo "use_sysroot = false" ;;
+  esac
+} | sort > "$out/args.gn"
+gn gen "$out"
+ninja -C "$out" pdfium
+
+stage=$work/stage/$target
+rm -rf "$stage"
+mkdir -p "$stage/lib" "$stage/include" "$stage/licenses"
+if [ "$os" = win ]; then
+  cp "$out/obj/pdfium.lib" "$stage/lib/"
+else
+  cp "$out/obj/libpdfium.a" "$stage/lib/"
+fi
+cp -R "$src/pdfium/public/." "$stage/include/"
+rm -f "$stage/include/DEPS" "$stage/include/README" "$stage/include/PRESUBMIT.py"
+cp "$src/pdfium/LICENSE" "$stage/LICENSE"
+
+# build.ninja names every third_party/ checkout the build used: copy the licence
+# each ships, and pull out the ones that state it in a source header.
+sed -n 's/.*third_party\/\([a-z0-9_-]*\).*/\1/p' "$out/build.ninja" | sort -u |
+while read -r lib; do
+  [ -n "$lib" ] || continue
+  dir=$src/pdfium/third_party/$lib
+  case $lib in
+    lcms|lcms2) sed '/^$/,$d' "$dir/src/include/lcms2.h" > "$stage/licenses/lcms2.txt" ;;
+    libopenjpeg|libopenjpeg2) sed -n '1,/^ \*\//p' "$dir/src/openjpeg.c" > "$stage/licenses/libopenjpeg.txt" ;;
+    libtiff|tiff) sed '1d;s/^.\{0,3\}//;23,$d' "$dir/src/t4.h" > "$stage/licenses/libtiff.txt" ;;
+    zlib) sed -n '/^\/\* zlib.h/,/^\*\//p' "$dir/zlib.h" > "$stage/licenses/zlib.txt" ;;
+    agg23) sed '/^$/d;/^#ifndef/,$d' "$dir/agg_array.h" > "$stage/licenses/agg23.txt" ;;
+    rust-toolchain)
+      cp "$dir/share/doc/rustc/COPYRIGHT-library.html" "$stage/licenses/rust-library.html" ;;
+    nasm|googletest|test_fonts|libc|vinn) ;;
+    *)
+      for f in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/FTL.TXT \
+               "$dir"/*/LICENSE* "$dir"/*/COPYING* "$dir"/*/*/LICENSE*; do
+        if [ -f "$f" ]; then
+          cp "$f" "$stage/licenses/$lib-$(basename "$f")"
+        fi
+      done
+      ;;
+  esac
+done
+
+clang=$src/pdfium/third_party/llvm-build/Release+Asserts/bin/clang
+clang_version=$("$clang" --version 2>/dev/null | sed -n 1p || echo unknown)
+cat > "$stage/manifest.json" <<EOF
+{
+  "library": "pdfium",
+  "revision": "$revision",
+  "target": "$target",
+  "source": "https://pdfium.googlesource.com/pdfium",
+  "mirror": "https://github.com/ByteRepair/pdfium",
+  "gn_args": "$(json_escape < "$out/args.gn")",
+  "clang": "$(printf '%s\n' "$clang_version" | json_escape)",
+  "commit": "${GITHUB_SHA:-local}"
+}
+EOF
+
+mkdir -p "$dist"
+tar -czf "$dist/pdfium-$target.tar.gz" -C "$stage" .
+echo "wrote $dist/pdfium-$target.tar.gz"
