@@ -129,6 +129,13 @@ if [ "$os" = win ]; then
 fi
 gclient runhooks
 
+# Chromium pins its own NDK; build against the one on the runner so the
+# archive's libc++ matches the NDK consumers link with.
+if [ "$os" = android ] && [ -n "${ANDROID_NDK_ROOT:-}" ]; then
+  sed -i "s|^android_ndk_root = .*|android_ndk_root = \"$ANDROID_NDK_ROOT\"|" \
+    build/config/android/config.gni
+fi
+
 # Chromium removed ios_automatically_manage_certs, but PDFium's
 # testing/test.gni still reads it, so gn gen fails on iOS.
 if [ "$os" = ios ]; then
@@ -160,7 +167,12 @@ mkdir -p "$out"
   echo "target_os = \"$os\""
   echo "target_cpu = \"$cpu\""
   case $os in
-    android) echo "default_min_sdk_version = 26" ;;
+    android)
+      echo "default_min_sdk_version = 26"
+      # Chromium's clang emits libyuv SME code calling compiler-rt builtins
+      # the NDK's runtime lacks.
+      echo "libyuv_use_sme = false"
+      ;;
     ios)
       # Chromium defaults use_blink = !is_ios, and libjpeg_turbo's BUILD.gn
       # asserts it the moment GN loads the file.
