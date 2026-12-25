@@ -174,8 +174,13 @@ mkdir -p "$out"
       echo "use_system_xcode = true"
       ;;
     # The bullseye sysroot's GCC 10 libstdc++ has no C++20 std::bit_cast, which
-    # PDFium uses; build against the host's libstdc++ instead.
-    linux) echo "use_sysroot = false" ;;
+    # PDFium uses; build against the host's libstdc++ instead. use_lld=false
+    # keeps Chromium from adding -Wa,--crel, whose objects GNU ld.bfd (2.42 on
+    # Ubuntu 24.04) refuses to link.
+    linux)
+      echo "use_sysroot = false"
+      echo "use_lld = false"
+      ;;
   esac
 } | sort > "$out/args.gn"
 gn gen "$out"
