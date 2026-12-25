@@ -132,8 +132,14 @@ gclient runhooks
 # Chromium pins its own NDK; build against the one on the runner so the
 # archive's libc++ matches the NDK consumers link with.
 if [ "$os" = android ] && [ -n "${ANDROID_NDK_ROOT:-}" ]; then
-  sed -i "s|^android_ndk_root = .*|android_ndk_root = \"$ANDROID_NDK_ROOT\"|" \
+  # The line is indented inside an if block, so the leading spaces are matched
+  # and kept; an anchored pattern leaves Chromium's own NDK in place.
+  sed -i "s|^\([[:space:]]*\)android_ndk_root = .*|\1android_ndk_root = \"$ANDROID_NDK_ROOT\"|" \
     build/config/android/config.gni
+  grep -q "android_ndk_root = \"$ANDROID_NDK_ROOT\"" build/config/android/config.gni || {
+    echo "could not point android_ndk_root at $ANDROID_NDK_ROOT" >&2
+    exit 1
+  }
 fi
 
 # Chromium removed ios_automatically_manage_certs, but PDFium's
