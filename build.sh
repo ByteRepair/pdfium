@@ -147,6 +147,15 @@ fi
 if [ "$os" = ios ]; then
   sed -i '' 's/if (ios_automatically_manage_certs)/if (defined(ios_automatically_manage_certs) \&\& ios_automatically_manage_certs)/' \
     "$src/pdfium/testing/test.gni"
+  # PDFium compiles its Apple platform implementation (fx_apple_impl.cpp and
+  # friends, which define CFX_GEModule::PlatformIface::Create) only under
+  # is_mac, which is false on iOS; without them the archive cannot link.
+  sed -i '' 's/^if (is_mac) {/if (is_mac || is_ios) {/' \
+    "$src/pdfium/core/fxge/BUILD.gn"
+  grep -q '^if (is_mac || is_ios) {' "$src/pdfium/core/fxge/BUILD.gn" || {
+    echo "could not enable the Apple platform sources for iOS" >&2
+    exit 1
+  }
 fi
 
 json_escape() {
