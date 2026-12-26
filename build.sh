@@ -163,6 +163,61 @@ json_escape() {
   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r' | tr '\n\t' '  ' | sed 's/ *$//'
 }
 
+# Links [archive], PDFium's Windows static archive, into the DLL [dll] and its
+# import library [implib], exporting the C API. Chromium has no GNU toolchain
+# for Windows: the objects are MSVC-ABI, against the MSVC C++ runtime, and no
+# mingw linker can consume them. A DLL puts the C API between the two ABIs, the
+# boundary FFmpeg's Windows libraries already cross.
+build_dll() {
+  local archive=$1 dll=$2 implib=$3 vs def count bat
+  vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
+    -latest -products '*' \
+    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+    -property installationPath | tr -d '\r')
+  if [ -z "$vs" ] || [ ! -d "$vs" ]; then
+    echo "no Visual Studio C++ toolchain found" >&2
+    exit 1
+  fi
+  # The exports are the archive's own FPDF and FORM_ symbols: every entry point
+  # the public headers declare, and nothing of the C++ it is written in.
+  def=$out/pdfium.def
+  {
+    echo "LIBRARY pdfium"
+    echo "EXPORTS"
+    python3 "$here/exports.py" "$archive"
+  } > "$def"
+  count=$(($(wc -l < "$def") - 2))
+  if [ "$count" -le 0 ]; then
+    echo "no FPDF export found in $archive" >&2
+    exit 1
+  fi
+  # vcvars64.bat puts link.exe and the CRT libraries it needs in the
+  # environment, and a batch file is the one way to run it and keep that
+  # environment: cmd receives a path, not a command line this shell would
+  # rewrite.
+  bat=$out/pdfium-dll.bat
+  {
+    echo "@echo off"
+    echo "call \"$(cygpath -w "$vs/VC/Auxiliary/Build/vcvars64.bat")\" >nul" \
+      "|| exit /b 1"
+    echo "link.exe /NOLOGO /DLL" \
+      "/OUT:\"$(cygpath -w "$dll")\"" \
+      "/IMPLIB:\"$(cygpath -w "$implib")\"" \
+      "/DEF:\"$(cygpath -w "$def")\"" \
+      "\"$(cygpath -w "$archive")\"" \
+      "advapi32.lib gdi32.lib user32.lib" \
+      "|| exit /b 1"
+  } | sed 's/$/\r/' > "$bat"
+  cmd //c "$(cygpath -w "$bat")"
+  # link.exe leaves its export object beside the import library; nothing reads
+  # it once the DLL is linked.
+  rm -f "${implib%.lib}.exp"
+  if [ ! -f "$dll" ] || [ ! -f "$implib" ]; then
+    echo "link.exe wrote no $dll" >&2
+    exit 1
+  fi
+}
+
 out=$src/pdfium/out
 mkdir -p "$out"
 {
@@ -218,7 +273,8 @@ stage=$work/stage/$target
 rm -rf "$stage"
 mkdir -p "$stage/lib" "$stage/include" "$stage/licenses"
 if [ "$os" = win ]; then
-  cp "$out/obj/pdfium.lib" "$stage/lib/"
+  mkdir -p "$stage/bin"
+  build_dll "$out/obj/pdfium.lib" "$stage/bin/pdfium.dll" "$stage/lib/pdfium.lib"
 else
   cp "$out/obj/libpdfium.a" "$stage/lib/"
 fi
